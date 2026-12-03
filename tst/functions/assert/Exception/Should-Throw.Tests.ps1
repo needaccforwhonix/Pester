@@ -17,6 +17,28 @@ Describe "Should-Throw" {
         { { Write-Error "fail!" } | Should-Throw -AllowNonTerminatingError } | Verify-AssertionFailed
     }
 
+    It "Ignores a non-terminating error and reports the terminating one when -AllowNonTerminatingError is specified" {
+        $err = { Write-Error "ignored"; throw "real" } | Should-Throw -AllowNonTerminatingError
+        # The ignored error used to come back next to the reported one, because the redirect sat
+        # on the assignment and the error escaped it into the assertion's own output (#3092).
+        @($err).Count | Verify-Equal 1
+        $err.Exception.Message | Verify-Equal "real"
+    }
+
+    It "Lets the script block run past a non-terminating error when -AllowNonTerminatingError is specified" {
+        # A hashtable, because the script block is invoked in its own scope and an assignment
+        # to a plain variable there does not reach this one.
+        $state = @{ Reached = $false }
+        $null = { Write-Error "ignored"; $state.Reached = $true; throw "real" } | Should-Throw -AllowNonTerminatingError
+        $state.Reached | Verify-True
+    }
+
+    It "Stops the script block on a non-terminating error when -AllowNonTerminatingError is not specified" {
+        $state = @{ Reached = $false }
+        $null = { Write-Error "fail!"; $state.Reached = $true } | Should-Throw
+        $state.Reached | Verify-False
+    }
+
     It 'Supports positional ExceptionMessage, FullyQualifiedErrorId and ExceptionType, with Because named' {
         { Write-Error -Message 'MockErrorMessage' -ErrorId 'MockErrorId' -Category 'InvalidOperation' -TargetObject 'MockTargetObject' -ErrorAction 'Stop' } |
             Should-Throw 'MockErrorMessage' 'MockErrorId' ([Microsoft.PowerShell.Commands.WriteErrorException]) -Because 'MockBecauseString'
@@ -302,6 +324,20 @@ InPesterModuleScope {
         It 'Reports the wrapped exception for a cmdlet with -ErrorAction Stop (#2873)' {
             $err = Get-ThrownError { Get-Item "/non-existing" -ErrorAction Stop }
             $err.ExceptionType | Verify-Equal ([System.Management.Automation.ItemNotFoundException])
+        }
+
+        It 'Unwraps the wrapper when its message is localized (#3089)' {
+            # PowerShell quotes the method name in this message with the quotation marks of the
+            # current UI culture, so the text around InvokeWithContext differs per language. The
+            # wrapper is recognized by its type, so a message in any language still unwraps.
+            $inner = [System.InvalidOperationException]::new('probe')
+            $wrapper = [System.Management.Automation.MethodInvocationException]::new(
+                "Exception calling 'InvokeWithContext' with '3' argument(s): 'probe'", $inner)
+            $record = [System.Management.Automation.ErrorRecord]::new($wrapper, 'MethodInvocationException', 'NotSpecified', $null)
+
+            $err = Get-ErrorObject $record
+            $err.ExceptionType | Verify-Equal ([System.InvalidOperationException])
+            $err.ExceptionMessage | Verify-Equal 'probe'
         }
     }
 }
